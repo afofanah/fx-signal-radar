@@ -36,7 +36,9 @@ jobs:
         run: |
           python -m fxradar site --model "$FX_MODEL" > /dev/null
           PAPER=""; if [ "${{ vars.PAPER_TRADING }}" = "on" ]; then PAPER="--paper"; fi
-          python -m fxradar tick --model "$FX_MODEL" --source "$FX_SOURCE" $PAPER 2>&1 | grep '^\[tick\]' || (echo "tick failed"; exit 1)
+          set +e; python -m fxradar tick --model "$FX_MODEL" --source "$FX_SOURCE" $PAPER > ../tick.log 2>&1; code=$?; set -e
+          grep '^\[tick\]' ../tick.log || echo "[tick] failed without a summary line (exit $code)"
+          rm -f ../tick.log; exit $code
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with: { path: src/docs }
