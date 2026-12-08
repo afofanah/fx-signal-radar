@@ -21,7 +21,7 @@ jobs:
     steps:
       - name: Check out the private source (read-only token)
         uses: actions/checkout@v4
-        with: { repository: "${{ env.SOURCE_REPO }}", token: "${{ secrets.SOURCE_REPO_TOKEN }}", path: src, persist-credentials: false }
+        with: { repository: "${{ env.SOURCE_REPO }}", ref: "${{ vars.SOURCE_REF || 'site-redesign' }}", token: "${{ secrets.SOURCE_REPO_TOKEN }}", path: src, persist-credentials: false }
       - uses: actions/setup-python@v5
         with: { python-version: "3.12", cache: pip, cache-dependency-path: src/requirements.txt }
       - name: Install (CPU)
