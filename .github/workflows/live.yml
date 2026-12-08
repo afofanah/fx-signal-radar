@@ -6,6 +6,7 @@ name: live
 on:
   schedule: [{ cron: "*/5 * * * *" }]   # GitHub may delay scheduled runs; the chain below keeps the pace
   workflow_dispatch:
+  push: { branches: [main] }             # any change to this repository starts a run straight away
 permissions: { contents: read, pages: write, id-token: write, actions: write }
 concurrency: { group: live, cancel-in-progress: false }
 env:
