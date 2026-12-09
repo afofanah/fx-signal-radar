@@ -63,7 +63,7 @@ jobs:
             since=$(date -u -d '-20 hours' +%Y-%m-%dT%H:%M:%SZ)
             n=$(gh api "repos/$SOURCE_REPO/actions/workflows/train.yml/runs?created=>$since" --jq .total_count 2>/dev/null || echo err)
             if [ "$n" = "0" ]; then
-              gh workflow run train.yml -R "$SOURCE_REPO" -f mode=auto -f days=730 >/dev/null 2>&1 \
+              gh api -X POST "repos/$SOURCE_REPO/actions/workflows/train.yml/dispatches" -f ref=main -f "inputs[mode]=auto" -f "inputs[days]=730" >/dev/null 2>&1 \
                 && echo "[train] daily training started" || echo "[train] could not start training (token needs Actions: write)"
             elif [ "$n" = "err" ]; then echo "[train] could not read training runs (token needs Actions: read)"; fi
           fi
