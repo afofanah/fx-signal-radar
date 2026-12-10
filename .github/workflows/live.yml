@@ -54,17 +54,19 @@ jobs:
         with: { path: src/docs }
       - name: Publish
         uses: actions/deploy-pages@v4
-      - name: Start the daily training if GitHub skipped its schedule (weekdays after 22:20 UTC)
+      - name: Start the daily training if GitHub skipped its schedule (due weekdays 22:17 UTC)
         if: always()
         env: { GH_TOKEN: "${{ secrets.SOURCE_REPO_TOKEN }}" }
         run: |
-          dow=$(date -u +%u); hm=$(date -u +%H%M)
-          if [ "$dow" -le 5 ] && [ "$hm" -ge 2220 ]; then
-            since=$(date -u -d '-20 hours' +%Y-%m-%dT%H:%M:%SZ)
-            n=$(gh api "repos/$SOURCE_REPO/actions/workflows/train.yml/runs?created=>$since" --jq .total_count 2>/dev/null || echo err)
+          # The run due most recently: 22:00 UTC today, or yesterday's if it is not yet 22:20. Weekdays only.
+          if [ "$(date -u +%H%M)" -ge 2220 ]; then due=$(date -u +%Y-%m-%d); else due=$(date -u -d yesterday +%Y-%m-%d); fi
+          dow=$(date -u -d "$due" +%u)
+          age=$(( ($(date -u +%s) - $(date -u -d "${due}T22:00:00Z" +%s)) / 3600 ))
+          if [ "$dow" -le 5 ] && [ "$age" -lt 20 ]; then
+            n=$(gh api "repos/$SOURCE_REPO/actions/workflows/train.yml/runs?created=>=${due}T22:00:00Z" --jq .total_count 2>/dev/null || echo err)
             if [ "$n" = "0" ]; then
               gh api -X POST "repos/$SOURCE_REPO/actions/workflows/train.yml/dispatches" -f ref=main -f "inputs[mode]=auto" -f "inputs[days]=730" >/dev/null 2>&1 \
-                && echo "[train] daily training started" || echo "[train] could not start training (token needs Actions: write)"
+                && echo "[train] daily training started (due ${due} 22:17 UTC)" || echo "[train] could not start training (token needs Actions: write)"
             elif [ "$n" = "err" ]; then echo "[train] could not read training runs (token needs Actions: read)"; fi
           fi
       - name: Chain the next run (set the repository variable FX_CHAIN=off to pause)
