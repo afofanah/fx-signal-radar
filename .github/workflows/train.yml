@@ -88,7 +88,7 @@ jobs:
             "${{ steps.decide.outputs.mode }}" "${{ github.run_number }}" > src/results/oanda.new/model_info.json
           rm -rf pub && mkdir pub && cp -r src/results/oanda.new pub/oanda && tar czf oanda.tar.gz -C pub oanda && rm -rf pub
           gh release view model-oanda -R "$SOURCE_REPO" > /dev/null 2>&1 || gh release create model-oanda -R "$SOURCE_REPO" \
-            --title "Approved model (OANDA)" --notes "The model in use. Replaced by the training workflow after each passed quality gate." --latest=false > /dev/null 2>&1
+            --title "Approved model (OANDA)" --notes "The model in use. Replaced by the training workflow after each passed quality gate." --latest=false > /dev/null 2>&1 || true
           gh release upload model-oanda oanda.tar.gz -R "$SOURCE_REPO" --clobber > /dev/null 2>&1 \
             && echo "[train] new model published" || { echo "[train] could not publish (token needs Contents: write)"; exit 1; }
           rm -f oanda.tar.gz
