@@ -1,5 +1,5 @@
 # Public site repository: builds and publishes the RAMS-FX Signal Radar about every 5 minutes.
-# The code lives in the PRIVATE source repository; this workflow checks it out with a read-only token, runs the model
+# The code lives in the PRIVATE source repository; this workflow checks it out with a token, runs the model
 # on the latest OANDA practice candles, and publishes ONLY the built pages (docs/) to GitHub Pages. Nothing from the
 # private repository is committed here, uploaded as an artifact or printed to the (public) logs.
 name: live
@@ -28,22 +28,29 @@ jobs:
         run: |
           pip install -q torch --index-url https://download.pytorch.org/whl/cpu
           pip install -q -r src/requirements.txt
+      - name: The model in use (private release; the copy in the source repository if there is no release yet)
+        continue-on-error: true
+        env: { GH_TOKEN: "${{ secrets.SOURCE_REPO_TOKEN }}" }
+        run: |
+          if [ "$FX_MODEL" = "oanda" ] && gh release download model-oanda -R "$SOURCE_REPO" -p oanda.tar.gz -O oanda.tar.gz 2>/dev/null; then
+            rm -rf src/results/oanda && tar xzf oanda.tar.gz -C src/results && rm -f oanda.tar.gz
+          fi
       - name: Training - start it when a slot is due, and record its status for the site
         working-directory: src
         continue-on-error: true          # never let training bookkeeping stop the forecast
-        env: { GH_TOKEN: "${{ secrets.SOURCE_REPO_TOKEN }}", TRAIN_EVERY_HOURS: "${{ vars.TRAIN_EVERY_HOURS || '12' }}" }
+        env: { GH_TOKEN: "${{ github.token }}", TRAIN_EVERY_HOURS: "${{ vars.TRAIN_EVERY_HOURS || '12' }}" }
         run: |
-          runs() { gh api "repos/$SOURCE_REPO/actions/workflows/train.yml/runs?per_page=10" \
+          runs() { gh api "repos/${{ github.repository }}/actions/workflows/train.yml/runs?per_page=10" \
                      --jq '[.workflow_runs[]|{created_at,status,conclusion,run_number,event}]' > ../train_runs.json 2>/dev/null; }
           if runs; then
             if [ "$(python -m fxradar.trainsched due --runs ../train_runs.json)" = "yes" ]; then
-              gh api -X POST "repos/$SOURCE_REPO/actions/workflows/train.yml/dispatches" -f ref=main \
-                -f "inputs[mode]=auto" -f "inputs[days]=730" >/dev/null 2>&1 \
+              gh api -X POST "repos/${{ github.repository }}/actions/workflows/train.yml/dispatches" -f ref=main \
+                -f "inputs[mode]=auto" >/dev/null 2>&1 \
                 && echo "[train] training started for the $(python -m fxradar.trainsched slot) slot" \
-                || echo "[train] could not start training (token needs Actions: write)"
+                || echo "[train] could not start training"
               sleep 8; runs || true
             fi
-          else echo "[train] could not read training runs (token needs Actions: read)"; echo "[]" > ../train_runs.json; fi
+          else echo "[train] could not read training runs"; echo "[]" > ../train_runs.json; fi
           python -m fxradar.trainsched status --runs ../train_runs.json --model-info "results/$FX_MODEL/model_info.json" --out ../train_status.json
       - name: Forecast and build the site
         working-directory: src

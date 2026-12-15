@@ -1,0 +1,94 @@
+# Public repository, free GitHub Actions minutes: trains the RAMS-FX model. Started by the live job at each training
+# slot (every 12 hours on trading days, fxradar/trainsched.py), or by hand.
+#
+# Nothing private is kept or shown here:
+#   - the code is checked out from the PRIVATE source repository with a token and never committed here;
+#   - market data are downloaded fresh from OANDA for each run and discarded with the runner (no cache, no artifact);
+#   - the model is read from and written to a release of the PRIVATE repository (model-oanda / oanda.tar.gz);
+#   - this log shows only "[train]" summary lines (and the quality gate's skill figures, which the site publishes).
+# Needs the secret SOURCE_REPO_TOKEN with Contents: Read and write on the private repository (to update the release).
+name: train
+on:
+  workflow_dispatch:
+    inputs:
+      mode: { description: "full retrain, light update, or let the refit rule decide", type: choice, options: [auto, light, full], default: auto }
+permissions: { contents: read }
+concurrency: { group: train, cancel-in-progress: false }
+env:
+  SOURCE_REPO: ${{ vars.SOURCE_REPO || 'afofanah/fx-signal-radar-source' }}
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - name: Check out the private source
+        uses: actions/checkout@v4
+        with: { repository: "${{ env.SOURCE_REPO }}", token: "${{ secrets.SOURCE_REPO_TOKEN }}", path: src, persist-credentials: false }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip, cache-dependency-path: src/requirements.txt }
+      - name: Install (CPU)
+        run: |
+          pip install -q torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -q -r src/requirements.txt
+      - name: The model in use (private release; the copy in the source repository if there is no release yet)
+        env: { GH_TOKEN: "${{ secrets.SOURCE_REPO_TOKEN }}" }
+        run: |
+          if gh release download model-oanda -R "$SOURCE_REPO" -p oanda.tar.gz -O oanda.tar.gz 2>/dev/null; then
+            rm -rf src/results/oanda && tar xzf oanda.tar.gz -C src/results && rm oanda.tar.gz && echo "[train] base model: release"
+          else echo "[train] base model: source repository copy"; fi
+      - name: Recent OANDA prices, and the decision - light update or full retrain
+        id: decide
+        working-directory: src
+        env: { OANDA_TOKEN: "${{ secrets.OANDA_TOKEN }}" }
+        run: |
+          MODE="${{ github.event.inputs.mode || 'auto' }}"
+          if [ ! -f results/oanda/summary.json ]; then MODE=full; fi
+          python -m fxradar fetch-oanda --days 140 > /dev/null 2>&1 || { echo "[train] could not download prices"; exit 1; }
+          if [ "$MODE" = "auto" ]; then
+            python -m fxradar check --model oanda --out ../monitor.json > /dev/null 2>&1 || true
+            MODE=$(python -c "import json,os; p='../monitor.json'; print('full' if os.path.exists(p) and json.load(open(p))['refit'] else 'light')")
+          fi
+          echo "mode=$MODE" >> "$GITHUB_OUTPUT"; echo "[train] mode: $MODE"
+      - name: Two years of prices (full retrain only)
+        if: steps.decide.outputs.mode == 'full'
+        working-directory: src
+        env: { OANDA_TOKEN: "${{ secrets.OANDA_TOKEN }}" }
+        run: python -m fxradar fetch-oanda --days 730 > /dev/null 2>&1 || { echo "[train] could not download prices"; exit 1; }
+      - name: Train (log kept off this public page)
+        working-directory: src
+        run: |
+          if [ "${{ steps.decide.outputs.mode }}" = "full" ]; then CMD="run oanda --out results/oanda.new"
+          else CMD="update oanda --base results/oanda --out results/oanda.new"; fi
+          set +e; python -m fxradar $CMD > ../train.log 2>&1; code=$?; set -e
+          if [ $code -ne 0 ]; then
+            echo "[train] training failed: $(grep -oE '^[A-Za-z]+(Error|Exception)' ../train.log | tail -1)"; rm -f ../train.log; exit $code
+          fi
+          rm -f ../train.log; echo "[train] training finished"
+      - name: Quality gate
+        working-directory: src
+        run: |
+          python - <<'PY'
+          import json, os
+          if not os.path.exists("results/oanda.new/summary.json"):
+              print("[train] gate: FAIL, no new model"); open("../gate.txt", "w").write("fail"); raise SystemExit(0)
+          s = json.load(open("results/oanda.new/summary.json"))
+          a = {(r["model"], r["horizon"]): r for r in s["accuracy"]}
+          sk = a[("rams_radar", 15)]["skill_vs_climatology"]
+          base = max(a[(m, 15)]["skill_vs_climatology"] for m in ("gbm", "logit", "momentum", "reversion") if (m, 15) in a)
+          ok = sk > 0 and sk >= base
+          print(f"[train] 15-min skill vs naive: radar {sk:.4f}, best simple baseline {base:.4f}")
+          print("[train] gate:", "PASS, publishing the new model" if ok else "FAIL, keeping the current model")
+          open("../gate.txt", "w").write("pass" if ok else "fail")
+          PY
+      - name: Publish the new model to the private release
+        env: { GH_TOKEN: "${{ secrets.SOURCE_REPO_TOKEN }}" }
+        run: |
+          if [ "$(cat gate.txt)" != "pass" ]; then exit 0; fi
+          printf '{"trained_utc": "%s", "mode": "%s", "run_number": %s}\n' "$(date -u +'%Y-%m-%d %H:%M')" \
+            "${{ steps.decide.outputs.mode }}" "${{ github.run_number }}" > src/results/oanda.new/model_info.json
+          rm -rf pub && mkdir pub && cp -r src/results/oanda.new pub/oanda && tar czf oanda.tar.gz -C pub oanda && rm -rf pub
+          gh release view model-oanda -R "$SOURCE_REPO" > /dev/null 2>&1 || gh release create model-oanda -R "$SOURCE_REPO" \
+            --title "Approved model (OANDA)" --notes "The model in use. Replaced by the training workflow after each passed quality gate." --latest=false > /dev/null 2>&1
+          gh release upload model-oanda oanda.tar.gz -R "$SOURCE_REPO" --clobber > /dev/null 2>&1 \
+            && echo "[train] new model published" || { echo "[train] could not publish (token needs Contents: write)"; exit 1; }
+          rm -f oanda.tar.gz
