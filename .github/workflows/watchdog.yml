@@ -1,0 +1,39 @@
+# Watchdog for the live job. The live workflow restarts itself every ~5 minutes; if that chain breaks (a GitHub
+# outage, a cancelled run, a run that never got scheduled) the site stops updating. Every 20 minutes this checks the
+# latest live runs: if none has started for 20 minutes it starts one, and if updates have stopped or keep failing it
+# opens an issue in this repository (GitHub emails the owner). The issue is closed again once runs succeed.
+# It reads only run times and results; it never sees the private code, data or secrets.
+name: watchdog
+on:
+  schedule: [{ cron: "7,27,47 * * * *" }]
+  workflow_dispatch:
+permissions: { actions: write, issues: write, contents: read }
+concurrency: { group: watchdog, cancel-in-progress: true }
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check the live runs
+        env: { GH_TOKEN: "${{ github.token }}", REPO: "${{ github.repository }}" }
+        run: |
+          now=$(date -u +%s)
+          gh api "repos/$REPO/actions/workflows/live.yml/runs?per_page=12" \
+            --jq '[.workflow_runs[]|{s:.status,c:.conclusion,t:.created_at}]' > runs.json
+          busy=$(jq '[.[]|select(.s=="in_progress" or .s=="queued" or .s=="waiting" or .s=="pending")]|length' runs.json)
+          last=$(jq -r '.[0].t // empty' runs.json); last_s=$([ -n "$last" ] && date -u -d "$last" +%s || echo 0)
+          ok=$(jq -r '[.[]|select(.c=="success")][0].t // empty' runs.json); ok_s=$([ -n "$ok" ] && date -u -d "$ok" +%s || echo 0)
+          fails=$(jq '[.[0:6][]|select(.c=="failure")]|length' runs.json)
+          idle=$(( (now - last_s) / 60 )); since_ok=$(( (now - ok_s) / 60 ))
+          echo "[watchdog] last run started ${idle} min ago, last success ${since_ok} min ago, ${busy} running, ${fails}/6 recent failures"
+          if [ "$busy" = "0" ] && [ "$idle" -ge 20 ]; then
+            gh workflow run live.yml -R "$REPO" && echo "[watchdog] live updates restarted"
+          fi
+          open=$(gh issue list -R "$REPO" -l watchdog -s open --json number --jq '.[0].number // empty' 2>/dev/null || true)
+          if [ "$since_ok" -ge 40 ] || [ "$fails" -ge 4 ]; then
+            msg="Live updates need attention: the last successful update was ${since_ok} minutes ago and ${fails} of the last 6 runs failed. The watchdog has restarted the live job if it was idle. Check the Actions tab of this repository."
+            gh label create watchdog -R "$REPO" -c B60205 -d "Live job stopped or failing" 2>/dev/null || true
+            if [ -z "$open" ]; then gh issue create -R "$REPO" -t "Live updates stopped" -b "$msg" -l watchdog >/dev/null && echo "[watchdog] issue opened"; fi   # one issue per outage, no repeat emails
+          elif [ -n "$open" ] && [ "$since_ok" -lt 15 ]; then
+            gh issue close "$open" -R "$REPO" -c "Live updates are running again (last success ${since_ok} minutes ago)." >/dev/null && echo "[watchdog] issue closed"
+          fi
