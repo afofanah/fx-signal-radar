@@ -36,6 +36,10 @@ jobs:
           if [ "$FX_MODEL" = "oanda" ] && gh release download model-oanda -R "$SOURCE_REPO" -p oanda.tar.gz -O oanda.tar.gz 2>/dev/null; then
             rm -rf src/results/oanda && tar xzf oanda.tar.gz -C src/results && rm -f oanda.tar.gz
           fi
+      - name: The track record backup (used only if the sealed copy on Pages cannot be read)
+        continue-on-error: true
+        env: { GH_TOKEN: "${{ secrets.SOURCE_REPO_TOKEN }}" }
+        run: gh release download model-oanda -R "$SOURCE_REPO" -p record.json -O record_backup.json 2>/dev/null || true
       - name: Training - start it when a slot is due, and record its status for the site
         working-directory: src
         continue-on-error: true          # never let training bookkeeping stop the forecast
@@ -69,6 +73,8 @@ jobs:
           ALERT_EMAIL_TO: ${{ secrets.ALERT_EMAIL_TO }}
           ALERT_MIN_STRENGTH: ${{ vars.ALERT_MIN_STRENGTH || '6' }}
           TRAIN_STATUS: ${{ github.workspace }}/train_status.json
+          LIVE_KEY: ${{ secrets.LIVE_KEY }}                  # reads the previous sealed live data and track record
+          RECORD_BACKUP: ${{ github.workspace }}/record_backup.json
         run: |
           python -m fxradar site --model "$FX_MODEL" > /dev/null
           PAPER=""; if [ "${{ vars.PAPER_TRADING }}" = "on" ]; then PAPER="--paper"; fi
@@ -83,6 +89,16 @@ jobs:
           python -m fxradar.seal docs/live/live.json ../pub/live/live.enc || true
           if [ -f docs/data/performance.json ] && [ -n "$LIVE_KEY" ]; then
             python -m fxradar.seal docs/data/performance.json ../pub/data/performance.enc; fi
+          if [ -f docs/live/record.json ] && [ -n "$LIVE_KEY" ]; then
+            python -m fxradar.seal docs/live/record.json ../pub/live/record.enc; fi
+      - name: Back up the track record to the private release (about once an hour)
+        continue-on-error: true
+        env: { GH_TOKEN: "${{ secrets.SOURCE_REPO_TOKEN }}" }
+        run: |
+          if [ -f src/docs/live/record.json ] && { [ "$(date -u +%M)" -lt 6 ] || [ ! -s record_backup.json ]; }; then
+            gh release upload model-oanda src/docs/live/record.json -R "$SOURCE_REPO" --clobber >/dev/null 2>&1 \
+              && echo "[tick] track record backed up" || echo "[tick] track record backup failed"
+          fi
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with: { path: pub }
