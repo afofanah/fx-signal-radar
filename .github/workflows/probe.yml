@@ -1,0 +1,22 @@
+# One-off check: which cross-market instruments (gold, indices, bonds, oil) the OANDA practice account can read.
+# Prints only instrument names and ok / unavailable. Run by hand from the Actions tab.
+name: probe
+on: { workflow_dispatch: {} }
+permissions: { contents: read }
+env:
+  SOURCE_REPO: ${{ vars.SOURCE_REPO || 'afofanah/fx-signal-radar-source' }}
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with: { repository: "${{ env.SOURCE_REPO }}", token: "${{ secrets.SOURCE_REPO_TOKEN }}", path: src, persist-credentials: false }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: Probe
+        working-directory: src
+        env: { OANDA_TOKEN: "${{ secrets.OANDA_TOKEN }}" }
+        run: |
+          pip install -q pandas numpy pyyaml > /dev/null 2>&1
+          python -m fxradar.probe 2>&1 | grep '^\[probe\]' || echo "[probe] failed"
