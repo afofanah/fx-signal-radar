@@ -64,6 +64,26 @@ jobs:
             echo "[train] training failed: $(grep -oE '^[A-Za-z]+(Error|Exception)' ../train.log | tail -1)"; rm -f ../train.log; exit $code
           fi
           rm -f ../train.log; echo "[train] training finished"
+          # full retrain only: the same run WITH the cross-market inputs (gold, S&P 500, US 2-year, Brent); the version
+          # with the lower validation log-loss is kept, so the inputs stay only if they help on unseen months
+          if [ "${{ steps.decide.outputs.mode }}" = "full" ] && ls data/oanda/XM_*.parquet > /dev/null 2>&1; then
+            set +e; FX_CROSS_MARKET=1 python -m fxradar run oanda --out results/oanda.xm > ../train_xm.log 2>&1; cx=$?; set -e
+            rm -f ../train_xm.log
+            if [ $cx -eq 0 ] && [ -f results/oanda.xm/summary.json ]; then
+              python - <<'PY'
+          import json, shutil
+          a = json.load(open("results/oanda.new/summary.json"))["validation"]["ensemble_logloss"]
+          b = json.load(open("results/oanda.xm/summary.json"))["validation"]["ensemble_logloss"]
+          keep = b < a
+          print(f"[train] cross-market inputs: validation log-loss {b:.5f} with, {a:.5f} without -> "
+                + ("kept" if keep else "not kept"))
+          if keep:
+              shutil.rmtree("results/oanda.new"); shutil.move("results/oanda.xm", "results/oanda.new")
+          else:
+              shutil.rmtree("results/oanda.xm")
+          PY
+            else echo "[train] cross-market run failed; keeping the model without them"; rm -rf results/oanda.xm; fi
+          fi
       - name: Quality gate
         working-directory: src
         run: |
