@@ -6,4 +6,4 @@ Cost-aware 15-minute forecasts for seven major currency pairs. The site is open 
 This repository holds only the scheduled workflows. The model, data and processing code are private. The live
 workflow publishes an encrypted copy of the latest data here, which only the signed-in site can read.
 
-Research system by Dr Abdul Joseph Fofanah and Dr Lian Wen, School of ICT, Griffith University. Not investment advice.
+A Netedge Markets product, built by Dr Abdul Joseph Fofanah and Dr Lian Wen. Not investment advice.
