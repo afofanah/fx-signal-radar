@@ -84,11 +84,22 @@ jobs:
         env: { GH_TOKEN: "${{ secrets.SOURCE_REPO_TOKEN }}" }
         run: |
           if [ "$(cat gate.txt)" != "pass" ]; then exit 0; fi
-          printf '{"trained_utc": "%s", "mode": "%s", "run_number": %s}\n' "$(date -u +'%Y-%m-%d %H:%M')" \
-            "${{ steps.decide.outputs.mode }}" "${{ github.run_number }}" > src/results/oanda.new/model_info.json
+          printf '{"trained_utc": "%s", "mode": "%s", "run_number": %s, "source_sha": "%s"}\n' "$(date -u +'%Y-%m-%d %H:%M')" \
+            "${{ steps.decide.outputs.mode }}" "${{ github.run_number }}" "$(git -C src rev-parse HEAD)" > src/results/oanda.new/model_info.json
           rm -rf pub && mkdir pub && cp -r src/results/oanda.new pub/oanda && tar czf oanda.tar.gz -C pub oanda && rm -rf pub
           gh release view model-oanda -R "$SOURCE_REPO" > /dev/null 2>&1 || gh release create model-oanda -R "$SOURCE_REPO" \
             --title "Approved model (OANDA)" --notes "The model in use. Replaced by the training workflow after each passed quality gate." --latest=false > /dev/null 2>&1 || true
           gh release upload model-oanda oanda.tar.gz -R "$SOURCE_REPO" --clobber > /dev/null 2>&1 \
             && echo "[train] new model published" || { echo "[train] could not publish (token needs Contents: write)"; exit 1; }
           rm -f oanda.tar.gz
+      - name: Record the run in the model change log (accepted or rejected)
+        if: always() && steps.decide.outputs.mode != ''
+        continue-on-error: true
+        env: { GH_TOKEN: "${{ secrets.SOURCE_REPO_TOKEN }}" }
+        run: |
+          gh release download model-oanda -R "$SOURCE_REPO" -p changelog.json -O changelog.json --clobber 2>/dev/null || echo "[]" > changelog.json
+          GATE=$(cat gate.txt 2>/dev/null || echo fail)
+          (cd src && python -m fxradar.changelog add --new results/oanda.new --base results/oanda --log ../changelog.json \
+             --mode "${{ steps.decide.outputs.mode }}" --run "${{ github.run_number }}" --gate "$GATE" --sha "$(git rev-parse HEAD)")
+          gh release upload model-oanda changelog.json -R "$SOURCE_REPO" --clobber > /dev/null 2>&1 \
+            && echo "[train] change log updated" || echo "[train] could not update the change log"

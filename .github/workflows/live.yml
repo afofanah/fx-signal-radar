@@ -36,6 +36,7 @@ jobs:
           if [ "$FX_MODEL" = "oanda" ] && gh release download model-oanda -R "$SOURCE_REPO" -p oanda.tar.gz -O oanda.tar.gz 2>/dev/null; then
             rm -rf src/results/oanda && tar xzf oanda.tar.gz -C src/results && rm -f oanda.tar.gz
           fi
+          gh release download model-oanda -R "$SOURCE_REPO" -p changelog.json -O "src/results/$FX_MODEL/changelog.json" --clobber 2>/dev/null || true
       - name: The track record backup (used only if the sealed copy on Pages cannot be read)
         continue-on-error: true
         env: { GH_TOKEN: "${{ secrets.SOURCE_REPO_TOKEN }}" }
