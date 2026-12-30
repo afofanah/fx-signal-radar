@@ -1,7 +1,8 @@
 # Public site repository: builds and publishes the RAMS-FX Signal Radar about every 5 minutes.
 # The code lives in the PRIVATE source repository; this workflow checks it out with a token, runs the model
-# on the latest OANDA practice candles, and publishes ONLY the built pages (docs/) to GitHub Pages. Nothing from the
-# private repository is committed here, uploaded as an artifact or printed to the (public) logs.
+# on the latest OANDA practice candles, and publishes to GitHub Pages ONLY an encrypted copy of the live data plus a
+# page that points to the admin sign-in. The site itself is served by the Cloudflare Worker behind that sign-in, which
+# holds the same LIVE_KEY. Nothing from the private repository is committed here, uploaded or printed to the logs.
 name: live
 on:
   schedule: [{ cron: "*/5 * * * *" }]   # GitHub may delay scheduled runs; the chain below keeps the pace
@@ -74,9 +75,17 @@ jobs:
           set +e; python -m fxradar tick --model "$FX_MODEL" --source "$FX_SOURCE" $PAPER > ../tick.log 2>&1; code=$?; set -e
           grep '^\[tick\]' ../tick.log || echo "[tick] failed without a summary line (exit $code)"
           rm -f ../tick.log; exit $code
+      - name: Seal the live data (only the Cloudflare Worker can read it)
+        working-directory: src
+        env: { LIVE_KEY: "${{ secrets.LIVE_KEY }}" }
+        run: |
+          python -m fxradar.seal pointer ../pub
+          python -m fxradar.seal docs/live/live.json ../pub/live/live.enc || true
+          if [ -f docs/data/performance.json ] && [ -n "$LIVE_KEY" ]; then
+            python -m fxradar.seal docs/data/performance.json ../pub/data/performance.enc; fi
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
-        with: { path: src/docs }
+        with: { path: pub }
       - name: Publish
         uses: actions/deploy-pages@v4
       - name: Chain the next run (set the repository variable FX_CHAIN=off to pause)
