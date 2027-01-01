@@ -37,3 +37,21 @@ jobs:
           elif [ -n "$open" ] && [ "$since_ok" -lt 15 ]; then
             gh issue close "$open" -R "$REPO" -c "Live updates are running again (last success ${since_ok} minutes ago)." >/dev/null && echo "[watchdog] issue closed"
           fi
+      - name: Check when the source token expires
+        env: { GH_TOKEN: "${{ github.token }}", SRC_TOKEN: "${{ secrets.SOURCE_REPO_TOKEN }}", REPO: "${{ github.repository }}",
+               SOURCE_REPO: "${{ vars.SOURCE_REPO || 'afofanah/fx-signal-radar-source' }}" }
+        run: |
+          code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $SRC_TOKEN" "https://api.github.com/repos/$SOURCE_REPO")
+          exp=$(curl -sI -H "Authorization: Bearer $SRC_TOKEN" "https://api.github.com/repos/$SOURCE_REPO" \
+                | tr -d '\r' | awk -F': ' 'tolower($1)=="github-authentication-token-expiration"{print $2}')
+          days=""
+          if [ -n "$exp" ]; then days=$(( ( $(date -u -d "${exp% UTC}" +%s) - $(date -u +%s) ) / 86400 )); fi
+          echo "[watchdog] source token: HTTP $code, ${days:-no expiry reported}${days:+ days left}"
+          open=$(gh issue list -R "$REPO" -l token -s open --json number --jq '.[0].number // empty' 2>/dev/null || true)
+          if [ "$code" = "401" ] || { [ -n "$days" ] && [ "$days" -le 14 ]; }; then
+            gh label create token -R "$REPO" -c D93F0B -d "SOURCE_REPO_TOKEN expiring or invalid" 2>/dev/null || true
+            msg="The SOURCE_REPO_TOKEN secret $( [ "$code" = "401" ] && echo "is no longer accepted by GitHub" || echo "expires in $days days" ). Regenerate the fine-grained token fx-radar-read (Settings, Developer settings, Personal access tokens) and paste the new value into this repository's SOURCE_REPO_TOKEN secret."
+            if [ -z "$open" ]; then gh issue create -R "$REPO" -t "Source token needs renewing" -b "$msg" -l token >/dev/null && echo "[watchdog] token issue opened"; fi
+          elif [ -n "$open" ]; then
+            gh issue close "$open" -R "$REPO" -c "The token is valid again (${days:-no expiry} days left)." >/dev/null && echo "[watchdog] token issue closed"
+          fi

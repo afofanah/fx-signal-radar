@@ -58,6 +58,32 @@ jobs:
             fi
           else echo "[train] could not read training runs"; echo "[]" > ../train_runs.json; fi
           python -m fxradar.trainsched status --runs ../train_runs.json --model-info "results/$FX_MODEL/model_info.json" --out ../train_status.json
+      - name: Operations status (token expiry, last backup) for the site
+        continue-on-error: true
+        env: { GH_TOKEN: "${{ secrets.SOURCE_REPO_TOKEN }}" }
+        run: |
+          # GitHub reports a fine-grained token's expiry in a response header whenever it is used
+          exp=$(curl -sI -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$SOURCE_REPO" \
+                | tr -d '\r' | awk -F': ' 'tolower($1)=="github-authentication-token-expiration"{print $2}')
+          bk=$(gh api "repos/$SOURCE_REPO/releases/tags/model-oanda" --jq '[.assets[]|select(.name=="record.json")|.updated_at][0] // ""' 2>/dev/null || echo "")
+          python3 - "$exp" "$bk" <<'PY'
+          import json, sys, datetime as dt
+          exp, bk = sys.argv[1].strip(), sys.argv[2].strip()
+          out = {"checked_utc": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M"), "token_expires": None,
+                 "token_days_left": None, "record_backup_utc": bk[:16].replace("T", " ") or None}
+          if exp:
+              try:
+                  t = dt.datetime.strptime(exp.replace(" UTC", ""), "%Y-%m-%d %H:%M:%S").replace(tzinfo=dt.timezone.utc)
+                  out["token_expires"] = t.strftime("%Y-%m-%d")
+                  out["token_days_left"] = (t - dt.datetime.now(dt.timezone.utc)).days
+              except ValueError:
+                  pass
+          json.dump(out, open("ops_status.json", "w"))
+          d = out["token_days_left"]
+          print(f"[tick] source token: {'expires in %d days' % d if d is not None else 'no expiry reported'}")
+          if d is not None and d <= 14:
+              print(f"::warning::The SOURCE_REPO_TOKEN secret expires in {d} days. Regenerate fx-radar-read and update the secret.")
+          PY
       - name: Forecast and build the site
         working-directory: src
         env:
@@ -76,6 +102,7 @@ jobs:
           TRAIN_STATUS: ${{ github.workspace }}/train_status.json
           LIVE_KEY: ${{ secrets.LIVE_KEY }}                  # reads the previous sealed live data and track record
           RECORD_BACKUP: ${{ github.workspace }}/record_backup.json
+          OPS_STATUS: ${{ github.workspace }}/ops_status.json
         run: |
           python -m fxradar site --model "$FX_MODEL" > /dev/null
           PAPER=""; if [ "${{ vars.PAPER_TRADING }}" = "on" ]; then PAPER="--paper"; fi
