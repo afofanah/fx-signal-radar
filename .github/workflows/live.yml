@@ -37,6 +37,8 @@ jobs:
             rm -rf src/results/oanda && tar xzf oanda.tar.gz -C src/results && rm -f oanda.tar.gz
           fi
           gh release download model-oanda -R "$SOURCE_REPO" -p changelog.json -O "src/results/$FX_MODEL/changelog.json" --clobber 2>/dev/null || true
+          for f in walkforward.json versions.json; do
+            gh release download model-oanda -R "$SOURCE_REPO" -p "$f" -O "src/results/$FX_MODEL/$f" --clobber 2>/dev/null || true; done
       - name: The track record backup (used only if the sealed copy on Pages cannot be read)
         continue-on-error: true
         env: { GH_TOKEN: "${{ secrets.SOURCE_REPO_TOKEN }}" }
@@ -109,6 +111,20 @@ jobs:
           set +e; python -m fxradar tick --model "$FX_MODEL" --source "$FX_SOURCE" $PAPER > ../tick.log 2>&1; code=$?; set -e
           grep '^\[tick\]' ../tick.log || echo "[tick] failed without a summary line (exit $code)"
           rm -f ../tick.log; exit $code
+      - name: Automatic rollback check (a fresh model doing worse than the naive forecast for a day)
+        continue-on-error: true
+        id: rbcheck
+        working-directory: src
+        run: |
+          if [ -f "results/$FX_MODEL/versions.json" ] && [ -f docs/live/live.json ]; then
+            python -m fxradar.versions check --versions "results/$FX_MODEL/versions.json" --live docs/live/live.json
+          fi
+      - name: Start the rollback
+        if: steps.rbcheck.outputs.rollback == '1'
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh workflow run rollback.yml -R "${{ github.repository }}" -f to=prev1 -f "reason=automatic: ${{ steps.rbcheck.outputs.reason }}" \
+            && echo "[tick] automatic rollback started"
       - name: Seal the live data (only the Cloudflare Worker can read it)
         working-directory: src
         env: { LIVE_KEY: "${{ secrets.LIVE_KEY }}" }

@@ -109,9 +109,21 @@ jobs:
           rm -rf pub && mkdir pub && cp -r src/results/oanda.new pub/oanda && tar czf oanda.tar.gz -C pub oanda && rm -rf pub
           gh release view model-oanda -R "$SOURCE_REPO" > /dev/null 2>&1 || gh release create model-oanda -R "$SOURCE_REPO" \
             --title "Approved model (OANDA)" --notes "The model in use. Replaced by the training workflow after each passed quality gate." --latest=false > /dev/null 2>&1 || true
+          # keep the last three approved models for rollback: prev2 <- prev1 <- the model being replaced
+          mkdir -p keep && cd keep
+          gh release download model-oanda -R "$SOURCE_REPO" -p versions.json --clobber 2>/dev/null || true
+          if gh release download model-oanda -R "$SOURCE_REPO" -p oanda.tar.gz -O old.tar.gz --clobber 2>/dev/null; then
+            tar xzf old.tar.gz oanda/model_info.json 2>/dev/null && mv oanda/model_info.json old_info.json || true
+            if gh release download model-oanda -R "$SOURCE_REPO" -p oanda-prev1.tar.gz -O p1.tar.gz --clobber 2>/dev/null; then
+              cp p1.tar.gz oanda-prev2.tar.gz && gh release upload model-oanda oanda-prev2.tar.gz -R "$SOURCE_REPO" --clobber > /dev/null 2>&1 || true; fi
+            cp old.tar.gz oanda-prev1.tar.gz && gh release upload model-oanda oanda-prev1.tar.gz -R "$SOURCE_REPO" --clobber > /dev/null 2>&1 || true
+          fi
+          cd ..
           gh release upload model-oanda oanda.tar.gz -R "$SOURCE_REPO" --clobber > /dev/null 2>&1 \
             && echo "[train] new model published" || { echo "[train] could not publish (token needs Contents: write)"; exit 1; }
-          rm -f oanda.tar.gz
+          (cd src && python -m fxradar.versions publish --versions ../keep/versions.json --new results/oanda.new/model_info.json \
+             --old ../keep/old_info.json) && gh release upload model-oanda keep/versions.json -R "$SOURCE_REPO" --clobber > /dev/null 2>&1 || true
+          rm -rf oanda.tar.gz keep
       - name: Record the run in the model change log (accepted or rejected)
         if: always() && steps.decide.outputs.mode != ''
         continue-on-error: true

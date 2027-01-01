@@ -1,0 +1,42 @@
+# Roll the live model back to one of the two approved models kept before it (fxradar/versions.py). The two swap
+# places, so running this again undoes it. Started by hand from the Actions tab, or by the live job if a freshly
+# updated model does worse than the naive forecast over a full day (at most once per model). Shares the "train"
+# queue, so it never overlaps a training run. Logs show only [rollback] lines.
+name: rollback
+on:
+  workflow_dispatch:
+    inputs:
+      to: { description: "Which kept model to make live", type: choice, options: [prev1, prev2], default: prev1 }
+      reason: { description: "Why (recorded in the model change log)", default: "manual rollback" }
+permissions: { contents: read }
+concurrency: { group: train, cancel-in-progress: false }
+env:
+  SOURCE_REPO: ${{ vars.SOURCE_REPO || 'afofanah/fx-signal-radar-source' }}
+jobs:
+  rollback:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out the private source
+        uses: actions/checkout@v4
+        with: { repository: "${{ env.SOURCE_REPO }}", token: "${{ secrets.SOURCE_REPO_TOKEN }}", path: src, persist-credentials: false }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: Swap the live model with the kept one
+        env: { GH_TOKEN: "${{ secrets.SOURCE_REPO_TOKEN }}", TO: "${{ github.event.inputs.to || 'prev1' }}", WHY: "${{ github.event.inputs.reason || 'manual rollback' }}" }
+        run: |
+          pip install -q pyyaml > /dev/null
+          mkdir -p rb && cd rb
+          gh release download model-oanda -R "$SOURCE_REPO" -p versions.json --clobber 2>/dev/null || { echo "[rollback] no versions.json: nothing kept yet"; exit 1; }
+          gh release download model-oanda -R "$SOURCE_REPO" -p "oanda-$TO.tar.gz" -O kept.tar.gz --clobber 2>/dev/null || { echo "[rollback] no model in $TO"; exit 1; }
+          gh release download model-oanda -R "$SOURCE_REPO" -p oanda.tar.gz -O live.tar.gz --clobber
+          gh release download model-oanda -R "$SOURCE_REPO" -p changelog.json --clobber 2>/dev/null || echo "[]" > changelog.json
+          (cd ../src && python -m fxradar.versions rollback --versions ../rb/versions.json --to "$TO" --reason "$WHY")
+          cp kept.tar.gz oanda.tar.gz && cp live.tar.gz "oanda-$TO.tar.gz"
+          gh release upload model-oanda oanda.tar.gz -R "$SOURCE_REPO" --clobber > /dev/null
+          gh release upload model-oanda "oanda-$TO.tar.gz" -R "$SOURCE_REPO" --clobber > /dev/null
+          NOW=$(python3 -c "import json; print(json.load(open('versions.json'))['slots']['current']['version'])")
+          WAS=$(python3 -c "import json; print(json.load(open('versions.json'))['slots']['$TO']['version'])")
+          (cd ../src && python -m fxradar.changelog event --log ../rb/changelog.json --version "$NOW" --reason "$WHY" \
+             --change "Live model rolled back from $WAS to $NOW.")
+          gh release upload model-oanda versions.json changelog.json -R "$SOURCE_REPO" --clobber > /dev/null && echo "[rollback] done"
