@@ -89,7 +89,7 @@ jobs:
       - name: Read the emergency stop (Trades page)
         id: estop
         working-directory: src
-        env: { LIVE_KEY: "${{ secrets.LIVE_KEY }}" }
+        env: { LIVE_KEY: "${{ secrets.LIVE_KEY }}", PENDING_FILE: "${{ github.workspace }}/pending.json" }
         run: python -m fxradar.opsclient state
       - name: Forecast and build the site
         working-directory: src
@@ -111,6 +111,7 @@ jobs:
           RECORD_BACKUP: ${{ github.workspace }}/record_backup.json
           OPS_STATUS: ${{ github.workspace }}/ops_status.json
           TRADING_HALT: ${{ steps.estop.outputs.halt }}
+          PENDING_FILE: ${{ github.workspace }}/pending.json
         run: |
           python -m fxradar site --model "$FX_MODEL" > /dev/null
           PAPER=""; if [ "${{ vars.PAPER_TRADING }}" = "on" ]; then PAPER="--paper"; fi
