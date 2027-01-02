@@ -37,7 +37,7 @@ jobs:
             rm -rf src/results/oanda && tar xzf oanda.tar.gz -C src/results && rm -f oanda.tar.gz
           fi
           gh release download model-oanda -R "$SOURCE_REPO" -p changelog.json -O "src/results/$FX_MODEL/changelog.json" --clobber 2>/dev/null || true
-          for f in walkforward.json walkforward-h60.json walkforward-h240.json versions.json; do
+          for f in walkforward.json walkforward-h60.json walkforward-h240.json walkforward-oanda_h1.json versions.json; do
             gh release download model-oanda -R "$SOURCE_REPO" -p "$f" -O "src/results/$FX_MODEL/$f" --clobber 2>/dev/null || true; done
       - name: The track record backup (used only if the sealed copy on Pages cannot be read)
         continue-on-error: true

@@ -9,13 +9,16 @@ on:
     inputs:
       rounds: { description: "Number of rounds (1-20)", default: "20" }
       horizon: { description: "Train and trade at this horizon in minutes (15 = the live setting; 60 = the 1-hour test)", default: "15" }
+      dataset: { description: "oanda (minute bars, 2 years) or oanda_h1 (hourly bars, about 8 years: the daily-horizon study)", default: "oanda" }
 permissions: { contents: read }
-concurrency: { group: "walkforward-${{ github.event.inputs.horizon || '15' }}", cancel-in-progress: false }
+concurrency: { group: "walkforward-${{ github.event.inputs.dataset || 'oanda' }}-${{ github.event.inputs.horizon || '15' }}", cancel-in-progress: false }
 env:
   SOURCE_REPO: ${{ vars.SOURCE_REPO || 'afofanah/fx-signal-radar-source' }}
   HZ: ${{ github.event.inputs.horizon || '15' }}
   # 15 minutes writes wf-fold-KK.json and walkforward.json; another horizon H writes wfH-fold-KK.json and walkforward-hH.json
-  TAG: ${{ (github.event.inputs.horizon || '15') == '15' && 'wf' || format('wf{0}', github.event.inputs.horizon) }}
+  DS: ${{ github.event.inputs.dataset || 'oanda' }}
+  # another dataset D writes wf-D-fold-KK.json and walkforward-D.json (its horizon comes from the dataset's settings)
+  TAG: ${{ (github.event.inputs.dataset || 'oanda') != 'oanda' && format('wf-{0}', github.event.inputs.dataset) || ((github.event.inputs.horizon || '15') == '15' && 'wf' || format('wf{0}', github.event.inputs.horizon)) }}
 jobs:
   plan:
     runs-on: ubuntu-latest
@@ -45,17 +48,19 @@ jobs:
         run: |
           gh release download model-oanda -R "$SOURCE_REPO" -p oanda.tar.gz -O oanda.tar.gz 2>/dev/null \
             && rm -rf src/results/oanda && tar xzf oanda.tar.gz -C src/results && rm oanda.tar.gz || true
-      - name: Two years of prices
+      - name: Prices (2 years of minutes, or about 8 years of hours)
         working-directory: src
         env: { OANDA_TOKEN: "${{ secrets.OANDA_TOKEN }}" }
-        run: python -m fxradar fetch-oanda --days 730 > /dev/null 2>&1 || { echo "[wf] could not download prices"; exit 1; }
+        run: |
+          DAYS=730; [ "$DS" != "oanda" ] && DAYS=2920
+          python -m fxradar fetch-oanda --dataset "$DS" --days $DAYS > /dev/null 2>&1 || { echo "[wf] could not download prices"; exit 1; }
       - name: Round ${{ matrix.k }} (log kept off this public page)
         working-directory: src
         run: |
           K=$(printf '%02d' ${{ matrix.k }})
           export WF_RUN="${{ github.run_id }}"
-          H=""; [ "$HZ" != "15" ] && H="--horizon $HZ"
-          set +e; python -m fxradar.walkforward fold --k ${{ matrix.k }} $H --out ../$TAG-fold-$K.json > ../wf.log 2>&1; code=$?; set -e
+          H=""; [ "$HZ" != "15" ] && [ "$DS" = "oanda" ] && H="--horizon $HZ"
+          set +e; python -m fxradar.walkforward fold --k ${{ matrix.k }} --model "$DS" $H --out ../$TAG-fold-$K.json > ../wf.log 2>&1; code=$?; set -e
           grep '^\[wf\]' ../wf.log || true
           if [ $code -ne 0 ]; then echo "[wf] round failed: $(grep -oE '^[A-Za-z]+(Error|Exception)' ../wf.log | tail -1)"; fi
           rm -f ../wf.log; exit $code
@@ -63,7 +68,7 @@ jobs:
         env: { GH_TOKEN: "${{ secrets.SOURCE_REPO_TOKEN }}" }
         run: |
           K=$(printf '%02d' ${{ matrix.k }})
-          gh release upload model-oanda "$TAG-fold-$K.json" -R "$SOURCE_REPO" --clobber > /dev/null && echo "[wf] round ${{ matrix.k }} saved ($HZ min)"
+          gh release upload model-oanda "$TAG-fold-$K.json" -R "$SOURCE_REPO" --clobber > /dev/null && echo "[wf] round ${{ matrix.k }} saved ($DS, $HZ min)"
   combine:
     needs: round
     if: always() && needs.round.result != 'cancelled'
@@ -80,7 +85,7 @@ jobs:
         run: |
           pip install -q numpy pandas pyyaml > /dev/null
           mkdir -p wf && cd wf
-          OUT=walkforward.json; [ "$HZ" != "15" ] && OUT="walkforward-h$HZ.json"
+          OUT=walkforward.json; [ "$HZ" != "15" ] && OUT="walkforward-h$HZ.json"; [ "$DS" != "oanda" ] && OUT="walkforward-$DS.json"
           gh release download model-oanda -R "$SOURCE_REPO" -p "$TAG-fold-*.json" --clobber 2>/dev/null || true
           cd .. && (cd src && python -m fxradar.walkforward combine "../wf/$TAG-fold-*.json" --run "${{ github.run_id }}" --out "../$OUT")
-          gh release upload model-oanda "$OUT" -R "$SOURCE_REPO" --clobber > /dev/null && echo "[wf] results published ($HZ min)"
+          gh release upload model-oanda "$OUT" -R "$SOURCE_REPO" --clobber > /dev/null && echo "[wf] results published ($OUT)"
