@@ -8,10 +8,14 @@ on:
   workflow_dispatch:
     inputs:
       rounds: { description: "Number of rounds (1-20)", default: "20" }
+      horizon: { description: "Train and trade at this horizon in minutes (15 = the live setting; 60 = the 1-hour test)", default: "15" }
 permissions: { contents: read }
-concurrency: { group: walkforward, cancel-in-progress: false }
+concurrency: { group: "walkforward-${{ github.event.inputs.horizon || '15' }}", cancel-in-progress: false }
 env:
   SOURCE_REPO: ${{ vars.SOURCE_REPO || 'afofanah/fx-signal-radar-source' }}
+  HZ: ${{ github.event.inputs.horizon || '15' }}
+  # 15 minutes writes wf-fold-KK.json and walkforward.json; another horizon H writes wfH-fold-KK.json and walkforward-hH.json
+  TAG: ${{ (github.event.inputs.horizon || '15') == '15' && 'wf' || format('wf{0}', github.event.inputs.horizon) }}
 jobs:
   plan:
     runs-on: ubuntu-latest
@@ -50,7 +54,8 @@ jobs:
         run: |
           K=$(printf '%02d' ${{ matrix.k }})
           export WF_RUN="${{ github.run_id }}"
-          set +e; python -m fxradar.walkforward fold --k ${{ matrix.k }} --out ../wf-fold-$K.json > ../wf.log 2>&1; code=$?; set -e
+          H=""; [ "$HZ" != "15" ] && H="--horizon $HZ"
+          set +e; python -m fxradar.walkforward fold --k ${{ matrix.k }} $H --out ../$TAG-fold-$K.json > ../wf.log 2>&1; code=$?; set -e
           grep '^\[wf\]' ../wf.log || true
           if [ $code -ne 0 ]; then echo "[wf] round failed: $(grep -oE '^[A-Za-z]+(Error|Exception)' ../wf.log | tail -1)"; fi
           rm -f ../wf.log; exit $code
@@ -58,7 +63,7 @@ jobs:
         env: { GH_TOKEN: "${{ secrets.SOURCE_REPO_TOKEN }}" }
         run: |
           K=$(printf '%02d' ${{ matrix.k }})
-          gh release upload model-oanda "wf-fold-$K.json" -R "$SOURCE_REPO" --clobber > /dev/null && echo "[wf] round ${{ matrix.k }} saved"
+          gh release upload model-oanda "$TAG-fold-$K.json" -R "$SOURCE_REPO" --clobber > /dev/null && echo "[wf] round ${{ matrix.k }} saved ($HZ min)"
   combine:
     needs: round
     if: always() && needs.round.result != 'cancelled'
@@ -75,6 +80,7 @@ jobs:
         run: |
           pip install -q numpy pandas pyyaml > /dev/null
           mkdir -p wf && cd wf
-          gh release download model-oanda -R "$SOURCE_REPO" -p 'wf-fold-*.json' --clobber 2>/dev/null || true
-          cd .. && (cd src && python -m fxradar.walkforward combine '../wf/wf-fold-*.json' --run "${{ github.run_id }}" --out ../walkforward.json)
-          gh release upload model-oanda walkforward.json -R "$SOURCE_REPO" --clobber > /dev/null && echo "[wf] results published"
+          OUT=walkforward.json; [ "$HZ" != "15" ] && OUT="walkforward-h$HZ.json"
+          gh release download model-oanda -R "$SOURCE_REPO" -p "$TAG-fold-*.json" --clobber 2>/dev/null || true
+          cd .. && (cd src && python -m fxradar.walkforward combine "../wf/$TAG-fold-*.json" --run "${{ github.run_id }}" --out "../$OUT")
+          gh release upload model-oanda "$OUT" -R "$SOURCE_REPO" --clobber > /dev/null && echo "[wf] results published ($HZ min)"
