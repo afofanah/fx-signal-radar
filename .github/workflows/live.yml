@@ -86,6 +86,11 @@ jobs:
           if d is not None and d <= 14:
               print(f"::warning::The SOURCE_REPO_TOKEN secret expires in {d} days. Regenerate fx-radar-read and update the secret.")
           PY
+      - name: Read the emergency stop (Trades page)
+        id: estop
+        working-directory: src
+        env: { LIVE_KEY: "${{ secrets.LIVE_KEY }}" }
+        run: python -m fxradar.opsclient state
       - name: Forecast and build the site
         working-directory: src
         env:
@@ -105,6 +110,7 @@ jobs:
           LIVE_KEY: ${{ secrets.LIVE_KEY }}                  # reads the previous sealed live data and track record
           RECORD_BACKUP: ${{ github.workspace }}/record_backup.json
           OPS_STATUS: ${{ github.workspace }}/ops_status.json
+          TRADING_HALT: ${{ steps.estop.outputs.halt }}
         run: |
           python -m fxradar site --model "$FX_MODEL" > /dev/null
           PAPER=""; if [ "${{ vars.PAPER_TRADING }}" = "on" ]; then PAPER="--paper"; fi
@@ -142,6 +148,16 @@ jobs:
           if [ -f src/docs/live/record.json ] && { [ "$(date -u +%M)" -lt 6 ] || [ ! -s record_backup.json ]; }; then
             gh release upload model-oanda src/docs/live/record.json -R "$SOURCE_REPO" --clobber >/dev/null 2>&1 \
               && echo "[tick] track record backed up" || echo "[tick] track record backup failed"
+          fi
+      - name: Back up sign-ins, trade decisions and paper trades (sealed, about once an hour)
+        continue-on-error: true
+        working-directory: src
+        env: { GH_TOKEN: "${{ secrets.SOURCE_REPO_TOKEN }}", LIVE_KEY: "${{ secrets.LIVE_KEY }}" }
+        run: |
+          if [ "$(date -u +%M)" -lt 6 ] && [ -n "$LIVE_KEY" ]; then
+            python -m fxradar.opsclient export ../ops-backup.enc \
+              && gh release upload model-oanda ../ops-backup.enc -R "$SOURCE_REPO" --clobber >/dev/null 2>&1 \
+              && echo "[tick] ops backup uploaded" || echo "[tick] ops backup failed"
           fi
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
