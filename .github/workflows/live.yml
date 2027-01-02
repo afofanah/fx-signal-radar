@@ -112,6 +112,7 @@ jobs:
           OPS_STATUS: ${{ github.workspace }}/ops_status.json
           TRADING_HALT: ${{ steps.estop.outputs.halt }}
           PENDING_FILE: ${{ github.workspace }}/pending.json
+          CAL_RAW_FILE: ${{ github.workspace }}/calendar-raw.json
         run: |
           python -m fxradar site --model "$FX_MODEL" > /dev/null
           PAPER=""; if [ "${{ vars.PAPER_TRADING }}" = "on" ]; then PAPER="--paper"; fi
@@ -150,6 +151,16 @@ jobs:
             gh release upload model-oanda src/docs/live/record.json -R "$SOURCE_REPO" --clobber >/dev/null 2>&1 \
               && echo "[tick] track record backed up" || echo "[tick] track record backup failed"
           fi
+      - name: Record the economic calendar (private archive, when the feed was downloaded this run)
+        if: ${{ hashFiles('calendar-raw.json') != '' }}
+        continue-on-error: true
+        working-directory: src
+        env: { GH_TOKEN: "${{ secrets.SOURCE_REPO_TOKEN }}" }
+        run: |
+          gh release download model-oanda -R "$SOURCE_REPO" -p calendar-archive.json -O ../calendar-archive.json --clobber 2>/dev/null || true
+          python -m fxradar.calarchive merge ../calendar-archive.json ../calendar-raw.json "$(date -u +'%Y-%m-%d %H:%M')" \
+            && gh release upload model-oanda ../calendar-archive.json -R "$SOURCE_REPO" --clobber > /dev/null 2>&1 \
+            || echo "[tick] calendar archive: not updated"
       - name: Back up sign-ins, trade decisions and paper trades (sealed, about once an hour)
         continue-on-error: true
         working-directory: src
