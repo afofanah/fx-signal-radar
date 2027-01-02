@@ -64,25 +64,31 @@ jobs:
             echo "[train] training failed: $(grep -oE '^[A-Za-z]+(Error|Exception)' ../train.log | tail -1)"; rm -f ../train.log; exit $code
           fi
           rm -f ../train.log; echo "[train] training finished"
-          # full retrain only: the same run WITH the cross-market inputs (gold, S&P 500, US 2-year, Brent); the version
-          # with the lower validation log-loss is kept, so the inputs stay only if they help on unseen months
-          if [ "${{ steps.decide.outputs.mode }}" = "full" ] && ls data/oanda/XM_*.parquet > /dev/null 2>&1; then
-            set +e; FX_CROSS_MARKET=1 python -m fxradar run oanda --out results/oanda.xm > ../train_xm.log 2>&1; cx=$?; set -e
-            rm -f ../train_xm.log
-            if [ $cx -eq 0 ] && [ -f results/oanda.xm/summary.json ]; then
-              python - <<'PY'
-          import json, shutil
+          # full retrain only: a second run that tests a change of inputs; the version with the lower validation
+          # log-loss is kept, so new inputs stay only if they help on unseen months. FX_COMPARE (repository variable):
+          # "core" (default) = without the January 2027 inputs (spread stress, position in the half hour);
+          # "xm" = with the cross-market inputs (gold, S&P 500, US 2-year, Brent).
+          CMP="${{ vars.FX_COMPARE || 'core' }}"
+          if [ "${{ steps.decide.outputs.mode }}" = "full" ] && { [ "$CMP" = "core" ] || ls data/oanda/XM_*.parquet > /dev/null 2>&1; }; then
+            if [ "$CMP" = "xm" ]; then export FX_CROSS_MARKET=1; LAB="cross-market inputs"; else export FX_INPUTS=core; LAB="new inputs (spread stress, half hour)"; fi
+            set +e; python -m fxradar run oanda --out results/oanda.cmp > ../train_cmp.log 2>&1; cx=$?; set -e
+            unset FX_CROSS_MARKET FX_INPUTS; rm -f ../train_cmp.log
+            if [ $cx -eq 0 ] && [ -f results/oanda.cmp/summary.json ]; then
+              CMP="$CMP" LAB="$LAB" python - <<'PY'
+          import json, os, shutil
           a = json.load(open("results/oanda.new/summary.json"))["validation"]["ensemble_logloss"]
-          b = json.load(open("results/oanda.xm/summary.json"))["validation"]["ensemble_logloss"]
-          keep = b < a
-          print(f"[train] cross-market inputs: validation log-loss {b:.5f} with, {a:.5f} without -> "
-                + ("kept" if keep else "not kept"))
-          if keep:
-              shutil.rmtree("results/oanda.new"); shutil.move("results/oanda.xm", "results/oanda.new")
+          b = json.load(open("results/oanda.cmp/summary.json"))["validation"]["ensemble_logloss"]
+          # "core": the main run HAS the new inputs, the comparison run does not; "xm": the comparison run adds inputs
+          with_, without = (a, b) if os.environ["CMP"] == "core" else (b, a)
+          keep_cmp = b < a
+          print(f"[train] {os.environ['LAB']}: validation log-loss {with_:.5f} with, {without:.5f} without -> "
+                + ("kept" if with_ < without else "not kept"))
+          if keep_cmp:
+              shutil.rmtree("results/oanda.new"); shutil.move("results/oanda.cmp", "results/oanda.new")
           else:
-              shutil.rmtree("results/oanda.xm")
+              shutil.rmtree("results/oanda.cmp")
           PY
-            else echo "[train] cross-market run failed; keeping the model without them"; rm -rf results/oanda.xm; fi
+            else echo "[train] comparison run failed; keeping the main run"; rm -rf results/oanda.cmp; fi
           fi
       - name: Quality gate
         working-directory: src
@@ -97,6 +103,10 @@ jobs:
           base = max(a[(m, 15)]["skill_vs_climatology"] for m in ("gbm", "logit", "momentum", "reversion") if (m, 15) in a)
           ok = sk > 0 and sk >= base
           print(f"[train] 15-min skill vs naive: radar {sk:.4f}, best simple baseline {base:.4f}")
+          for c in (s.get("calibration") or {}).get("test", []):
+              kept = str(c["horizon"]) in {str(k) for k in ((s.get("calibration") or {}).get("params") or {})}
+              print(f"[train] calibration {c['horizon']} min ({'on' if kept else 'off'}): test log-loss "
+                    f"{c['logloss_before']:.4f} -> {c['logloss_after']:.4f}, ECE {c['ece_before']:.4f} -> {c['ece_after']:.4f}")
           print("[train] gate:", "PASS, publishing the new model" if ok else "FAIL, keeping the current model")
           open("../gate.txt", "w").write("pass" if ok else "fail")
           PY
